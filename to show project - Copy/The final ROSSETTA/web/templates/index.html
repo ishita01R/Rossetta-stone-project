@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mini C to Python</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <h1>Mini C to Python</h1>
+      <p class="lead">Paste Mini C code. Convert shows Python. Output converts and runs your program.</p>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="toolbar">
+      <button type="button" id="btnConvert" class="btn primary">Convert to Python</button>
+      <button type="button" id="btnOutput" class="btn">Output</button>
+    </div>
+
+    <p id="status" class="status" aria-live="polite"></p>
+    <pre id="errorBox" class="error-box" hidden></pre>
+
+    <div class="panels">
+      <section class="panel">
+        <h2>C code</h2>
+        <textarea id="cSource" spellcheck="false" placeholder="int main(void) { ... }"></textarea>
+      </section>
+      <section class="panel">
+        <h2>Python output</h2>
+        <textarea id="pyOutput" readonly spellcheck="false" placeholder="Python appears here after you convert."></textarea>
+      </section>
+      <section class="panel">
+        <h2>Program output</h2>
+        <pre id="runOutput" class="output-box" tabindex="0">(waiting)</pre>
+      </section>
+    </div>
+
+    <footer class="page-foot">
+      <p>Mini C subset only (not full ISO C). Start the app with: python web/app.py</p>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      var cSource = document.getElementById("cSource");
+      var pyOutput = document.getElementById("pyOutput");
+      var runOutput = document.getElementById("runOutput");
+      var errorBox = document.getElementById("errorBox");
+      var statusEl = document.getElementById("status");
+      var btnConvert = document.getElementById("btnConvert");
+      var btnOutput = document.getElementById("btnOutput");
+
+      if (!cSource || !pyOutput || !runOutput || !btnConvert || !btnOutput) {
+        document.body.insertAdjacentHTML(
+          "afterbegin",
+          "<p style='color:#8b1a1a;padding:1rem'>Page failed to load. Use python web/app.py and open http://127.0.0.1:5080</p>"
+        );
+        return;
+      }
+
+      function setStatus(text, kind) {
+        statusEl.textContent = text || "";
+        statusEl.className = "status" + (kind ? " " + kind : "");
+      }
+
+      function showError(msg) {
+        if (!msg) {
+          errorBox.hidden = true;
+          errorBox.textContent = "";
+          return;
+        }
+        errorBox.hidden = false;
+        errorBox.textContent = msg;
+      }
+
+      function showProgramOutput(stdout, stderr, exitCode) {
+        var parts = [];
+        if (stdout) {
+          parts.push(stdout);
+        }
+        if (stderr) {
+          parts.push(stderr);
+        }
+        var text = parts.join("");
+        if (!text && exitCode === 0) {
+          text = "(no output)";
+        }
+        if (exitCode !== 0 && exitCode !== undefined && exitCode !== null) {
+          if (text) {
+            text += "\n";
+          }
+          text += "(exit code " + exitCode + ")";
+        }
+        runOutput.textContent = text || "(waiting)";
+      }
+
+      async function postJson(url, body) {
+        var res;
+        try {
+          res = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+        } catch (e) {
+          return {
+            ok: false,
+            error: "Cannot reach the server. Run: python web/app.py then open http://127.0.0.1:5080",
+          };
+        }
+
+        var text = await res.text();
+        var data;
+        try {
+          data = JSON.parse(text);
+        } catch (e) {
+          return {
+            ok: false,
+            error: "Server error (" + res.status + "). Restart: python web/app.py",
+          };
+        }
+
+        if (!res.ok && data.ok !== false) {
+          data.ok = false;
+          data.error = data.error || "Request failed (" + res.status + ").";
+        }
+        return data;
+      }
+
+      async function compileSource(source) {
+        return postJson("/api/compile", { source: source });
+      }
+
+      async function runPython(python) {
+        return postJson("/api/run", { python: python });
+      }
+
+      async function compileAndRun(source) {
+        var compiled = await compileSource(source);
+        if (!compiled.ok) {
+          return compiled;
+        }
+
+        var ran = await runPython(compiled.python);
+        if (!ran.ok) {
+          return ran;
+        }
+
+        return {
+          ok: true,
+          python: compiled.python,
+          stdout: ran.stdout,
+          stderr: ran.stderr,
+          exit_code: ran.exit_code,
+        };
+      }
+
+      btnConvert.addEventListener("click", async function () {
+        if (!cSource.value.trim()) {
+          setStatus("Enter some C code first.", "bad");
+          return;
+        }
+
+        btnConvert.disabled = true;
+        setStatus("Converting...", "");
+        showError("");
+
+        try {
+          var data = await compileSource(cSource.value);
+          if (!data.ok) {
+            pyOutput.value = "";
+            runOutput.textContent = "(waiting)";
+            showError(data.error || "Conversion failed.");
+            setStatus("Conversion failed.", "bad");
+            return;
+          }
+          pyOutput.value = data.python;
+          runOutput.textContent = "(waiting)";
+          setStatus("Python is ready. Click Output to run.", "ok");
+        } finally {
+          btnConvert.disabled = false;
+        }
+      });
+
+      btnOutput.addEventListener("click", async function () {
+        if (!cSource.value.trim()) {
+          setStatus("Enter some C code first.", "bad");
+          return;
+        }
+
+        btnOutput.disabled = true;
+        setStatus("Converting and running...", "");
+        showError("");
+
+        try {
+          var data = await compileAndRun(cSource.value);
+          if (!data.ok) {
+            showError(data.error || "Could not run the program.");
+            setStatus("Failed.", "bad");
+            return;
+          }
+
+          pyOutput.value = data.python || "";
+          showProgramOutput(data.stdout, data.stderr, data.exit_code);
+          setStatus("Done.", "ok");
+        } finally {
+          btnOutput.disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
